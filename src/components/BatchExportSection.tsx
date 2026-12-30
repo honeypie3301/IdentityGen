@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Check, Copy, Download, Layers } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, Copy, Download, Layers } from './Icons';
 import {
   IdentityRecord,
   formatListAsCsv,
@@ -16,6 +16,15 @@ export const BatchExportSection: React.FC<BatchExportSectionProps> = ({
   onGenerateBatch,
 }) => {
   const [copiedFormat, setCopiedFormat] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const downloadFile = (content: string, filename: string, mimeType: string) => {
     const blob = new Blob([content], { type: mimeType });
@@ -43,8 +52,12 @@ export const BatchExportSection: React.FC<BatchExportSectionProps> = ({
     try {
       await navigator.clipboard.writeText(payload);
       setCopiedFormat(format);
-      window.setTimeout(() => {
-        setCopiedFormat((prev) => (prev === format ? null : prev));
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedFormat(null);
+        copyTimerRef.current = null;
       }, 1800);
     } catch (err) {
       console.error('Copy failed:', err);

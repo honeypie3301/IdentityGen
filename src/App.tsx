@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   GeneratorOptions,
   IdentityRecord,
+  LockableField,
+  LockedFieldsMap,
   formatIdentityPlain,
   generateBatch,
   generateIdentity,
@@ -20,6 +22,20 @@ import { FieldGuideSection } from './components/FieldGuideSection';
 
 const THEME_STORAGE_KEY = 'identitygen-chassis-theme';
 
+const DEFAULT_OPTIONS: GeneratorOptions = {
+  gender: 'random',
+  locale: 'US',
+  minAge: 18,
+  maxAge: 72,
+  useNumbers: true,
+  birthYearEmail: false,
+  multipleFormats: true,
+  emailDomain: 'gmail.com',
+  emailTag: '',
+  passwordLength: 12,
+  seed: '',
+};
+
 export default function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     if (typeof window === 'undefined') return 'light';
@@ -27,24 +43,16 @@ export default function App() {
     return saved === 'dark' ? 'dark' : 'light';
   });
 
-  const [options, setOptions] = useState<GeneratorOptions>({
-    gender: 'random',
-    useNumbers: true,
-    multipleFormats: true,
-    passwordLength: 12,
-  });
+  const [options, setOptions] = useState<GeneratorOptions>(DEFAULT_OPTIONS);
+  const [lockedFields, setLockedFields] = useState<LockedFieldsMap>({});
+  const [seedStep, setSeedStep] = useState<number>(1);
 
   const [dbStats, setDbStats] = useState<NameDatabaseStats>(() =>
     getNameDatabaseStats()
   );
 
   const [historyList, setHistoryList] = useState<IdentityRecord[]>(() => {
-    const initial = generateIdentity({
-      gender: 'random',
-      useNumbers: true,
-      multipleFormats: true,
-      passwordLength: 12,
-    });
+    const initial = generateIdentity(DEFAULT_OPTIONS);
     return [initial];
   });
 
@@ -53,13 +61,19 @@ export default function App() {
   );
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const unsubscribe = subscribeNameDatabase(() => {
       setDbStats(getNameDatabaseStats());
     });
     initNameDatabase();
-    return unsubscribe;
+    return () => {
+      unsubscribe();
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -74,25 +88,60 @@ export default function App() {
 
   const showQuickNotice = useCallback((msg: string) => {
     setToastMessage(msg);
-    window.setTimeout(() => {
-      setToastMessage((prev) => (prev === msg ? null : prev));
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
     }, 1800);
   }, []);
 
   const handleGenerate = useCallback(() => {
-    const next = generateIdentity(options);
+    const hasSeed = options.seed.trim().length > 0;
+    const stepToUse = hasSeed ? seedStep : 1;
+    const next = generateIdentity(options, {
+      previous: currentIdentity,
+      lockedFields,
+      seedStep: stepToUse,
+    });
     setCurrentIdentity(next);
     setHistoryList((prev) => [next, ...prev].slice(0, 20));
-  }, [options]);
+    if (hasSeed) {
+      setSeedStep((s) => s + 1);
+    }
+  }, [options, seedStep, currentIdentity, lockedFields]);
+
+  const handleReplaySeed = useCallback(() => {
+    if (!options.seed.trim()) return;
+    const next = generateIdentity(options, {
+      previous: currentIdentity,
+      lockedFields,
+      seedStep: 1,
+    });
+    setCurrentIdentity(next);
+    setHistoryList((prev) => [next, ...prev].slice(0, 20));
+    setSeedStep(2);
+    showQuickNotice(`Replayed ${options.seed.trim()}#1`);
+  }, [options, currentIdentity, lockedFields, showQuickNotice]);
 
   const handleGenerateBatch = useCallback(
     (count: number) => {
-      const batch = generateBatch(options, count);
+      const hasSeed = options.seed.trim().length > 0;
+      const stepToUse = hasSeed ? seedStep : 1;
+      const batch = generateBatch(options, count, {
+        previous: currentIdentity,
+        lockedFields,
+        seedStep: stepToUse,
+      });
       setCurrentIdentity(batch[0]);
       setHistoryList((prev) => [...batch, ...prev].slice(0, 20));
+      if (hasSeed) {
+        setSeedStep((s) => s + count);
+      }
       showQuickNotice(`Generated ${count} identities`);
     },
-    [options, showQuickNotice]
+    [options, seedStep, currentIdentity, lockedFields, showQuickNotice]
   );
 
   const handleRegeneratePassword = useCallback(() => {
@@ -109,7 +158,15 @@ export default function App() {
     (partial: Partial<GeneratorOptions>) => {
       setOptions((prev) => ({ ...prev, ...partial }));
 
-      if (partial.passwordLength !== undefined && currentIdentity) {
+      if (partial.seed !== undefined) {
+        setSeedStep(1);
+      }
+
+      if (
+        partial.passwordLength !== undefined &&
+        currentIdentity &&
+        !lockedFields.password
+      ) {
         const nextPassword = generatePassword(partial.passwordLength);
         const updated: IdentityRecord = {
           ...currentIdentity,
@@ -121,12 +178,25 @@ export default function App() {
         );
       }
     },
-    [currentIdentity]
+    [currentIdentity, lockedFields.password]
   );
+
+  const handleToggleLock = useCallback((field: LockableField) => {
+    setLockedFields((prev) => ({
+      ...prev,
+      [field]: !prev[field],
+    }));
+  }, []);
+
+  const handleUnlockAll = useCallback(() => {
+    setLockedFields({});
+    showQuickNotice('Unlocked all fields');
+  }, [showQuickNotice]);
 
   const handleClearHistory = useCallback(() => {
     setHistoryList([]);
     setCurrentIdentity(null);
+    setSeedStep(1);
   }, []);
 
   useEffect(() => {
@@ -161,14 +231,18 @@ export default function App() {
       const keyMap: Record<string, { label: string; value: string }> = {
         '1': { label: 'First Name', value: currentIdentity.firstName },
         '2': { label: 'Last Name', value: currentIdentity.lastName },
-        '3': { label: 'Email', value: currentIdentity.email },
-        '4': { label: 'Password', value: currentIdentity.password },
-        '5': {
+        '3': { label: 'Username', value: currentIdentity.username },
+        '4': { label: 'Email', value: currentIdentity.email },
+        '5': { label: 'Password', value: currentIdentity.password },
+        '6': {
           label: 'Gender',
           value:
             currentIdentity.gender.charAt(0).toUpperCase() +
             currentIdentity.gender.slice(1),
         },
+        '7': { label: 'Date of Birth', value: currentIdentity.dateOfBirth },
+        '8': { label: 'Phone', value: currentIdentity.phone },
+        '9': { label: 'Address', value: currentIdentity.address },
       };
 
       const match = keyMap[e.key];
@@ -199,8 +273,8 @@ export default function App() {
   }, []);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F2F2F0] text-[#161615] dark:bg-[#141413] dark:text-[#F2F2F0] transition-colors duration-200">
-      <HardwareTopBar onGenerate={handleGenerate} />
+    <div className="min-h-screen flex flex-col bg-[#F2F2F0] text-[#161615] dark:bg-[#141413] dark:text-[#F2F2F0]">
+      <HardwareTopBar />
 
       <main className="flex-1">
         <InstrumentDeck
@@ -212,6 +286,11 @@ export default function App() {
           onGenerate={handleGenerate}
           onRegeneratePassword={handleRegeneratePassword}
           onClearHistory={handleClearHistory}
+          lockedFields={lockedFields}
+          onToggleLock={handleToggleLock}
+          onUnlockAll={handleUnlockAll}
+          seedStep={seedStep}
+          onReplaySeed={handleReplaySeed}
           dbStats={dbStats}
           theme={theme}
           onToggleTheme={handleToggleTheme}

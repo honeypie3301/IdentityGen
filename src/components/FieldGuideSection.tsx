@@ -4,7 +4,7 @@ export const FieldGuideSection: React.FC = () => {
   const shortcuts = [
     { keycap: 'Space', action: 'New identity' },
     { keycap: 'C', action: 'Copy all fields' },
-    { keycap: '1–5', action: 'Copy field' },
+    { keycap: '1–9', action: 'Copy field' },
   ];
 
   return (
@@ -25,7 +25,7 @@ export const FieldGuideSection: React.FC = () => {
         </div>
 
         <p className="font-mono text-[11px] text-[#6B6B66] dark:text-[#8E8E88]">
-          Online Name Pool + Local .txt Fallback · Client-Side Synthesis
+          Byte-Indexed Local .txt Pool · Zero External Calls · Client-Side Synthesis
         </p>
       </div>
     </section>
